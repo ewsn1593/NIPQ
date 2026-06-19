@@ -14,7 +14,7 @@ bops_scale='3'
 mode='avgbit'
 target='4'
 CUDA_VISIBLE_DEVICES=0,1,2,3 python -u train.py \
-        --model $model --mode $mode --target $target --bops_scale ${bops_scale} --ts \
+        --model $model --mode $mode --target $target --bops_scale ${bops_scale} \
         --warmuplen 3 --ft_epoch 3 \
         --dataset $dataset --lr $lr --decay $decay  \
         --epoch $epoch --batch $batch --a_scale $a_scale --w_scale $w_scale\

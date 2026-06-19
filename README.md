@@ -37,6 +37,15 @@ docker run -v {local_code_loc}:{container_code_loc} -v {local_dataset_loc}:{cont
 ```
 
 
+## Fixed Bit Exp
++ Use Hendrycks2020AugMix_WRN ckpt for cifar10/100 experiment
+```
+./run_wrn_cifar10_fixed_bit.sh
+./run_wrn_cifar100_fixed_bit.sh
+```
+
+
+
 
 ## Citation
 ```BibTex  

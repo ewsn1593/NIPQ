@@ -19,6 +19,7 @@ from my_lib.train_test import (
     train_aux,
     train_aux_target_avgbit,
     train_aux_target_bops,
+    train_aux_target_fixedbit,
     CosineWithWarmup,
     bops_cal
 )
@@ -30,9 +31,9 @@ parser.add_argument("--data", help='dataset directory', default='/SSD/ILSVRC2012
 parser.add_argument("--ckpt", help="checkpoint directory", default='./checkpoint')
 
 parser.add_argument("--model", 
-                    choices=["mobilenetv2"])
+                    choices=["mobilenetv2", 'wideresnet'])
 parser.add_argument("--dataset", default="cifar100", 
-                    choices=['imagenet'])
+                    choices=['imagenet', 'cifar100', 'cifar10'])
 
 parser.add_argument("--lr", default=0.4, type=float)
 parser.add_argument("--decay", default=4e-5, type=float)
@@ -42,7 +43,7 @@ parser.add_argument("--epoch", default=120, type=int)
 parser.add_argument("--warmuplen", default=3, type=int, help='scheduler warm up epoch')
 parser.add_argument("--ft_epoch", default=3, type=int, help='tuning epoch')
 
-parser.add_argument('--mode', default='avgbit', choices=['avgbit', 'bops'], help='average bit mode')
+parser.add_argument('--mode', default='avgbit', choices=['avgbit', 'bops', 'fixedbit'], help='average bit mode')
 
 parser.add_argument("--a_scale", default=0, type=float)
 parser.add_argument("--w_scale", default=0, type=float)
@@ -58,7 +59,16 @@ data_root = args.data  # your path
 use_cuda = torch.cuda.is_available()
 
 print("==> Prepare data..")
-if args.dataset == 'imagenet':
+if args.dataset == "cifar100":
+    from my_lib.datasets.cifar100 import get_loader
+    loader = get_loader(data_root, test_batch=256, train_batch=256)
+    test_loader, train_loader = loader["test"], loader["train"]
+    class_num = 100
+elif args.dataset == "cifar10":
+    from my_lib.datasets.cifar10 import get_loader
+    test_loader, train_loader, _ = get_loader(data_root, test_batch=256, train_batch=256, cutout=0)
+    class_num = 10
+elif args.dataset == 'imagenet':
     from my_lib.datasets.imagenet_basic import get_loader
     valid_size = 0 
     test_loader, train_loader, _ = get_loader(data_root, test_batch=100, train_batch=args.batch, valid_size=valid_size , num_workers=16, random_seed=7777)
@@ -75,6 +85,15 @@ if args.model == "mobilenetv2":
         # kd boost
         if args.ts : 
             ckpt = './checkpoint/mobilenetv2_kdboost/mobilenetv2_imagenet_best.pth'
+if args.model == "wideresnet":
+    if args.dataset == 'cifar10':
+        from models.WideResNet_nq import Hendrycks2020AugMixWRNNet
+        model = Hendrycks2020AugMixWRNNet()
+        ckpt = './checkpoint/cifar10.pt'
+    elif args.dataset == 'cifar100':
+        from models.WideResNet_nq import Hendrycks2020AugMixWRNNetCifar100
+        model = Hendrycks2020AugMixWRNNetCifar100()
+        ckpt = './checkpoint/cifar100.pt'
 else:
         raise NotImplementedError()
 
@@ -82,9 +101,9 @@ model_ema=None
 
 ckpt = torch.load(ckpt) #NOTE
 model.load_state_dict(ckpt, False) #NOTE
-# criterion = nn.CrossEntropyLoss()
-# acc_base, _ = test(test_loader, model.cuda(), criterion, 0, False)
-# print(f'** Pre-train model acc : {acc_base}')
+criterion = nn.CrossEntropyLoss()
+acc_base, _ = test(test_loader, model.cuda(), criterion, 0, False)
+print(f'** Pre-train model acc : {acc_base}')
 
 
 if args.ts :
@@ -103,11 +122,15 @@ if args.mode == 'avgbit':
     print(f'** act_q : {args.a_scale} / weight_q : {args.w_scale}')
 elif args.mode == 'bops':
     print(f'** bops scale : {args.bops_scale}')
+elif args.mode == 'fixedbit':
+    print(f'** fixed bit: {args.target}bit')
 else :
     raise NotImplementedError()
 
 from my_lib.nipq import QuantOps as Q
-Q.initialize(model, act=args.a_scale > 0, weight=args.w_scale > 0)
+Q.initialize(model, act=args.a_scale > 0, weight=args.w_scale > 0, fixed_bit=-1 if args.mode!='fixedbit' else args.target)
+
+
 
 img = torch.Tensor(1, 3, 224, 224) if args.dataset =='imagenet' else torch.Tensor(1, 3, 32, 32)  
 
@@ -204,9 +227,14 @@ scheduler = CosineWithWarmup(optimizer, warmup_len=args.warmuplen, warmup_start_
 best_acc = 0
 best_acc_ema = 0 
 
+
+#breakpoint()
 if args.mode == 'bops' :
     print(f'mode : {args.mode}')
     train_aux_target_avgbit = train_aux_target_bops
+elif args.mode == 'fixed_bit' :
+    print(f'mode : {args.mode}')
+    train_aux_target_avgbit = train_aux_target_fixedbit
 
 for epoch in range(args.epoch):
     train_acc, train_loss, _ = train_aux_target_avgbit(train_loader, model, model_ema, model_t, criterion, optimizer, epoch, 

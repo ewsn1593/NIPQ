@@ -41,8 +41,9 @@ def lsq_forward(data, bit, alpha, sym:bool):
 
 
 # sampling based 
+
 @torch.jit.script
-def noise_quant(data, bit, alpha, is_training, noise, sym:bool, is_stochastic=True, is_discretize=True):
+def noise_quant(data, bit, alpha, is_training:bool, noise:bool, sym:bool, is_stochastic:bool=True, is_discretize:bool=True):
     N_BIN = 256
     bit = 2 + torch.sigmoid(bit)*12
 
@@ -68,9 +69,9 @@ def noise_quant(data, bit, alpha, is_training, noise, sym:bool, is_stochastic=Tr
                 sel = diff[torch.logical_not(torch.logical_or(c1, c2))]
                 hist = torch.histc(sel, bins=N_BIN, min=-0.5, max=0.5)    
                 
-                noise = torch.multinomial(hist, data.numel(), True) + torch.rand_like(data.view(-1))               
-                noise = (noise / N_BIN - 0.5).view(data.shape)
-            return  torch.where(c1, alpha, torch.where(c2, -alpha, data + noise * delta))                                              
+                noise_ = torch.multinomial(hist, data.numel(), True) + torch.rand_like(data.view(-1))               
+                noise_ = (noise_ / N_BIN - 0.5).view(data.shape)
+            return  torch.where(c1, alpha, torch.where(c2, -alpha, data + noise_ * delta))                                              
         else:
             c1 = data >= alpha
             c2 = data <= 0          
@@ -81,15 +82,45 @@ def noise_quant(data, bit, alpha, is_training, noise, sym:bool, is_stochastic=Tr
                 sel = diff[torch.logical_not(torch.logical_or(c1, c2))]                
                 hist = torch.histc(sel, bins=N_BIN, min=-0.5, max=0.5)               
                 
-                noise = torch.multinomial(hist, data.numel(), True) + torch.rand_like(data.view(-1))               
-                noise = (noise / N_BIN - 0.5).view(data.shape)
-            return  torch.where(c1, alpha, torch.where(c2, 0, data + noise * delta))
+                noise_ = torch.multinomial(hist, data.numel(), True) + torch.rand_like(data.view(-1))               
+                noise_ = (noise_ / N_BIN - 0.5).view(data.shape)
+            return  torch.where(c1, alpha, torch.where(c2, 0, data + noise_ * delta))
     else:
         return lsq   
+'''
+
+# uniform based
+@torch.jit.script
+def noise_quant(data, bit, alpha, is_training:bool, noise:bool, sym:bool, is_stochastic:bool=True, is_discretize:bool=True):
+    bit = 2 + torch.sigmoid(bit)*12
+   
+    #Stochastic Rounding
+    if is_training and noise and is_stochastic :
+        bit += (torch.rand_like(bit) - 0.5)
+    
+    if not is_training or is_discretize :
+        bit = bit.round() + (bit - bit.detach())
+    
+    alpha = F.softplus(alpha)
+    
+    if is_training and noise:        
+        if sym:
+            noise_ = (torch.rand_like(data) - 0.5) * (alpha / (2 ** (bit - 1) - 1))     
+            c1 = data >= alpha
+            c2 = data <= -alpha            
+            return  torch.where(c1, alpha, torch.where(c2, -alpha, data + noise_))    
+        else:
+            noise_ = (torch.rand_like(data) - 0.5) * (alpha / (2 ** bit - 1))       
+            c1 = data >= alpha
+            c2 = data <= 0            
+            return  torch.where(c1, alpha, torch.where(c2, 0, data + noise_))                   
+    else:
+        return lsq_forward(data, bit, alpha, sym)
+'''
 
 
 class Q_ReLU(nn.Module):
-    def __init__(self):
+    def __init__(self, fixed_bit=None):
         super(Q_ReLU, self).__init__()
         self.quant = False
         self.noise = True
@@ -99,6 +130,8 @@ class Q_ReLU(nn.Module):
         self.is_stochastic  = True
         self.is_discretize  = True
 
+        self.fixed_bit = fixed_bit
+
 
     def forward(self, x):
         if self.quant is False:
@@ -107,7 +140,7 @@ class Q_ReLU(nn.Module):
 
     
 class Q_Sym(nn.Module):
-    def __init__(self):
+    def __init__(self, fixed_bit=None):
         super(Q_Sym, self).__init__()
         self.quant = False
         self.noise = True
@@ -118,6 +151,8 @@ class Q_Sym(nn.Module):
         self.is_stochastic = True
         self.is_discretize = True
 
+        self.fixed_bit = fixed_bit
+
     # symmetric & zero-included quant
     # TODO: symmetric & zero-excluded quant 
     def forward(self, x):
@@ -127,7 +162,7 @@ class Q_Sym(nn.Module):
 
 
 class Q_HSwish(nn.Module):
-    def __init__(self):
+    def __init__(self, fixed_bit=None):
         super(Q_HSwish, self).__init__()
         self.quant = False
         self.noise = True
@@ -137,6 +172,8 @@ class Q_HSwish(nn.Module):
 
         self.is_stochastic = True
         self.is_discretize = True
+
+        self.fixed_bit = fixed_bit
 
     def forward(self, x):
         if self.quant is False:
@@ -148,7 +185,7 @@ class Q_HSwish(nn.Module):
 
 
 class Q_Conv2d(nn.Conv2d):
-    def __init__(self, *args, act_func=None, **kargs):
+    def __init__(self, *args, act_func=None, fixed_bit=None, **kargs):
         super(Q_Conv2d, self).__init__(*args, **kargs)
         self.act_func = act_func
         self.quant = False
@@ -161,6 +198,7 @@ class Q_Conv2d(nn.Conv2d):
         self.is_stochastic = True
         self.is_discretize = True
 
+        self.fixed_bit = fixed_bit
     
     def _weight_quant(self):
         if self.quant is False:
@@ -177,7 +215,7 @@ class Q_Conv2d(nn.Conv2d):
     
 
 class Q_Linear(nn.Linear):
-    def __init__(self, *args, act_func=None, **kargs):
+    def __init__(self, *args, act_func=None, fixed_bit=None, **kargs):
         super(Q_Linear, self).__init__(*args, **kargs)
         self.act_func = act_func
         self.quant = False
@@ -189,6 +227,7 @@ class Q_Linear(nn.Linear):
         self.is_stochastic = True
         self.is_discretize = True
 
+        self.fixed_bit = fixed_bit
     
     def _weight_quant(self):
         if self.quant is False:
@@ -204,6 +243,8 @@ class Q_Linear(nn.Linear):
     
     
 def initialize(model, act=False, weight=False, noise=True, is_stochastic=True, is_discretize=True, fixed_bit=-1):
+    if fixed_bit != -1 :
+        print(f'Fixed Bit! - {fixed_bit} bit')
     for name, module in model.named_modules():
         if isinstance(module, (Q_ReLU, Q_Sym, Q_HSwish)) and act:
             module.quant = True

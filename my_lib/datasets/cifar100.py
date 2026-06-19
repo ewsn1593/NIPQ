@@ -14,9 +14,9 @@ transform_train = \
         transforms.RandomCrop(32, padding=4),
         transforms.RandomHorizontalFlip(),
         transforms.ToTensor(),
-        transforms.Normalize(
-            (0.50707537, 0.48654878, 0.44091785),
-            (0.267337, 0.2564412, 0.27615348)),
+        #transforms.Normalize(
+        #    (0.50707537, 0.48654878, 0.44091785),
+        #    (0.267337, 0.2564412, 0.27615348)),
         Cutout(8)
     ])
     
@@ -24,9 +24,9 @@ transform_train = \
 transform_test = \
     transform_test = transforms.Compose([
         transforms.ToTensor(),
-        transforms.Normalize(
-            (0.50707537, 0.48654878, 0.44091785),
-            (0.267337, 0.2564412, 0.27615348)),
+        #transforms.Normalize(
+        #    (0.50707537, 0.48654878, 0.44091785),
+        #    (0.267337, 0.2564412, 0.27615348)),
     ])
     
     

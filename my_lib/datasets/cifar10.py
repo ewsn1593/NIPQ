@@ -46,7 +46,7 @@ class Cutout(object):
 
 def get_loader(root, test_batch, train_batch, valid_size=0, cutout=16, 
     num_workers=4, download=True, random_seed=12345, shuffle=False):
-    
+    print('***************For IITP - No Normalize***************')
     indices = list(range(50000))
 
     if shuffle:
@@ -60,10 +60,10 @@ def get_loader(root, test_batch, train_batch, valid_size=0, cutout=16,
             transforms.RandomCrop(32, padding=4),
             transforms.RandomHorizontalFlip(),
             transforms.ToTensor(),
-            transforms.Normalize(
-                (0.4913999, 0.48215866, 0.44653133),
-                (0.24703476, 0.24348757, 0.26159027)
-            )
+            #transforms.Normalize(
+            #    (0.4913999, 0.48215866, 0.44653133),
+            #    (0.24703476, 0.24348757, 0.26159027)
+            #)
         ])
         
         if cutout > 0:
@@ -86,9 +86,9 @@ def get_loader(root, test_batch, train_batch, valid_size=0, cutout=16,
         
         transform_valid = transforms.Compose([
             transforms.ToTensor(),
-            transforms.Normalize(
-                (0.4913999, 0.48215866, 0.44653133),
-                (0.24703476, 0.24348757, 0.26159027)),
+            #transforms.Normalize(
+            #    (0.4913999, 0.48215866, 0.44653133),
+            #    (0.24703476, 0.24348757, 0.26159027)),
         ])    
         
         valid_dataset = datasets.CIFAR10(
@@ -105,9 +105,9 @@ def get_loader(root, test_batch, train_batch, valid_size=0, cutout=16,
     if test_batch > 0:
         transform_test = transforms.Compose([
             transforms.ToTensor(),
-            transforms.Normalize(
-                (0.4913999, 0.48215866, 0.44653133),
-                (0.24703476, 0.24348757, 0.26159027)),
+            #transforms.Normalize(
+            #    (0.4913999, 0.48215866, 0.44653133),
+            #    (0.24703476, 0.24348757, 0.26159027)),
         ])
 
         testset = torchvision.datasets.CIFAR10(

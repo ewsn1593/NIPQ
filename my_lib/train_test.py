@@ -223,7 +223,7 @@ class RoundQuant(torch.autograd.Function):
     def backward(ctx, grad_output):
         return grad_output
     
-def bit_loss(model, epoch, bit_scale_a, bit_scale_w, target_bit, is_linear):
+def bit_loss(model, epoch, bit_scale_a, bit_scale_w, target_bit, is_linear, compute_fixed=True):
     loss_bit_a = torch.Tensor([0]).cuda()
     loss_bit_w = torch.Tensor([0]).cuda()
 
@@ -234,7 +234,10 @@ def bit_loss(model, epoch, bit_scale_a, bit_scale_w, target_bit, is_linear):
 
     for name, module in model.named_modules():
         if hasattr(module, "bit") and hasattr(module, "weight") and module.quant:
-
+            if not compute_fixed:
+                if hasattr(module, 'fixed_bit') and module.fixed_bit != None:
+                    continue 
+        
             bit = 2 + torch.sigmoid(module.bit)*12
             bit = bit.round() + (bit - bit.detach())
             size = bit * module.weight.numel()
@@ -244,6 +247,9 @@ def bit_loss(model, epoch, bit_scale_a, bit_scale_w, target_bit, is_linear):
             target_bit_w += target_size
             
         if hasattr(module, "bit") and hasattr(module, "out_shape") and module.quant:
+            if not compute_fixed:
+                if hasattr(module, 'fixed_bit') and module.fixed_bit != None:
+                    continue 
             bit = 2 + torch.sigmoid(module.bit)*12
             bit = bit.round() + (bit - bit.detach())
             size = bit * np.prod(module.out_shape)
@@ -659,6 +665,168 @@ def train_aux_target_avgbit(train_loader, model, model_ema, model_t, criterion, 
                     a_bit = a_bit, au_bit = au_bit, 
                     w_bit = w_bit, wu_bit = wu_bit))          
     return top1.avg, losses.avg, None
+
+
+
+
+
+def train_aux_target_fixedbit(train_loader, model, model_ema, model_t, criterion, optimizer, epoch, 
+                     ema_rate=0.9999, bit_scale_a = 0, bit_scale_w = 0, target_ours=None, scale=0):
+
+    print('Fixed Bit Training')
+    batch_time = AverageMeter()
+    data_time = AverageMeter()
+    losses = AverageMeter()
+    top1 = AverageMeter()
+    top5 = AverageMeter()
+
+    # switch to train mode
+    model.train()
+
+    if model_t is not None:
+        model_t.eval()
+        model_t.cuda()
+
+    end = time.time()
+
+    for i, (input, target) in enumerate(train_loader):
+        # measure data loading time
+        data_time.update(time.time() - end)
+
+        if not isinstance(model, torch.nn.DataParallel):
+            input = input.cuda()
+
+        target = target.cuda(non_blocking=True)
+        with torch.no_grad():
+            input_var = torch.autograd.Variable(input).cuda()
+            target_var = torch.autograd.Variable(target)
+
+            if model_t is not None:
+                output_t = model_t(input_var)      
+        output = model(input_var)
+
+        loss = None        
+        loss_class = criterion(output, target_var)
+        
+        loss_bit = bit_loss(model, epoch, bit_scale_a, bit_scale_w, target_ours, False, compute_fixed=False)
+        loss_class = loss_class + loss_bit
+        
+        if model_t is not None:
+            loss_kd = -1 * torch.mean(
+                torch.sum(torch.nn.functional.softmax(output_t, dim=1) 
+                        * torch.nn.functional.log_softmax(output, dim=1), dim=1))
+            loss = loss_class + loss_kd 
+        else:
+            loss = loss_class
+        losses.update(loss_class.data.item(), input.size(0))
+
+        # measure accuracy and record loss
+        if isinstance(output, tuple):
+            prec1, prec5 = accuracy(output[0].data, target, topk=(1, 5))
+        else:
+            prec1, prec5 = accuracy(output.data, target, topk=(1, 5))
+        
+        top1.update(prec1.item(), input.size(0))
+        top5.update(prec5.item(), input.size(0))
+
+        # compute gradient and do SGD step
+        optimizer.zero_grad()
+        loss.backward()
+        optimizer.step()
+
+        if model_ema is not None:
+            for module, module_ema in zip(model.module.modules(), model_ema.module.modules()):
+                target = []
+
+                if hasattr(module, "c"):    # QIL
+                    target.append("c")
+                    target.append("d")
+                
+                if hasattr(module, "p"):    # PACT
+                    target.append("p")
+
+                if hasattr(module, "s"):    # lsq
+                    target.append("s")
+
+                if hasattr(module, "e"):    # proposed
+                    target.append("e")    
+                    target.append("f")  
+
+
+                if isinstance(module, (torch.nn.Conv2d, torch.nn.Linear)):
+                    target.extend(["weight", "bias"])
+                    
+                    if hasattr(module, "scale"):
+                        target.extend(["scale", "shift"])
+
+                if isinstance(module, (torch.nn.BatchNorm2d)):
+                    target.extend(["weight", "bias", "running_mean", "running_var"])
+
+                    if module.num_batches_tracked is not None:
+                        module_ema.num_batches_tracked.data = module.num_batches_tracked.data
+
+                for t in target:
+                    base = getattr(module, t, None)    
+                    ema = getattr(module_ema, t, None)    
+
+                    if base is not None and hasattr(base, "data"):                        
+                        ema.data += (1 - ema_rate) * (base.data - ema.data)   
+
+        # measure elapsed time
+        batch_time.update(time.time() - end)
+        end = time.time()
+
+        if ((i+1) % _print_freq) == 0:
+            numel_a = 0
+            numel_w = 0
+            loss_bit_a = 0
+            loss_bit_au = 0
+            loss_bit_w = 0
+            loss_bit_wu = 0
+            
+            for name, module in model.named_modules():
+                if hasattr(module, "bit") and hasattr(module, "weight") and module.quant:
+                    bit = 2 + torch.sigmoid(module.bit)*12
+                    loss_bit_w += bit * module.weight.numel()
+                    loss_bit_wu += torch.round(bit) * module.weight.numel()
+                    numel_w += module.weight.numel()
+                    
+                if hasattr(module, "bit") and hasattr(module, "out_shape") and module.quant:
+                    bit = 2 + torch.sigmoid(module.bit)*12
+                    loss_bit_a += bit * np.prod(module.out_shape)
+                    loss_bit_au += torch.round(bit) * np.prod(module.out_shape)
+                    numel_a += np.prod(module.out_shape)
+                
+            if numel_a > 0:
+                a_bit = (loss_bit_a / numel_a).item()
+                au_bit = (loss_bit_au / numel_a).item()
+            else:
+                a_bit = -1
+                au_bit = -1
+            
+            if numel_w > 0:
+                w_bit = (loss_bit_w / numel_w).item()
+                wu_bit = (loss_bit_wu / numel_w).item()
+            else:
+                w_bit = -1
+                wu_bit = -1
+                
+            print('Epoch: [{0}][{1}/{2}]\t'
+                'Time {batch_time.val:.3f} ({batch_time.avg:.3f})\t'
+                'Data {data_time.val:.3f} ({data_time.avg:.3f})\t'
+                'Loss {loss.val:.4f} ({loss.avg:.4f})\t'
+                'Prec@1 {top1.val:.3f} ({top1.avg:.3f})\t'
+                'Prec@5 {top5.val:.3f} ({top5.avg:.3f})\t'
+                'a bit {a_bit:.2f}[{au_bit:.2f}]\t'
+                'w bit {w_bit:.2f}[{wu_bit:.2f}]\t'.format(
+                    epoch, i+1, len(train_loader), batch_time=batch_time,
+                    data_time=data_time, loss=losses, top1=top1, top5=top5, 
+                    a_bit = a_bit, au_bit = au_bit, 
+                    w_bit = w_bit, wu_bit = wu_bit))          
+    return top1.avg, losses.avg, None
+
+
+
 
 def train_aux(train_loader, model, model_ema, model_t, criterion, optimizer, epoch, ema_rate=0.9999, bit_scale_a = 0, bit_scale_w = 0):
     batch_time = AverageMeter()
