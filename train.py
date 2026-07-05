@@ -31,7 +31,7 @@ parser.add_argument("--data", help='dataset directory', default='/SSD/ILSVRC2012
 parser.add_argument("--ckpt", help="checkpoint directory", default='./checkpoint')
 
 parser.add_argument("--model", 
-                    choices=["mobilenetv2", 'wideresnet'])
+                    choices=["mobilenetv2", 'wideresnet', 'resnet50'])
 parser.add_argument("--dataset", default="cifar100", 
                     choices=['imagenet', 'cifar100', 'cifar10'])
 
@@ -85,7 +85,7 @@ if args.model == "mobilenetv2":
         # kd boost
         if args.ts : 
             ckpt = './checkpoint/mobilenetv2_kdboost/mobilenetv2_imagenet_best.pth'
-if args.model == "wideresnet":
+elif args.model == "wideresnet":
     if args.dataset == 'cifar10':
         from models.WideResNet_nq import Hendrycks2020AugMixWRNNet
         model = Hendrycks2020AugMixWRNNet()
@@ -94,12 +94,36 @@ if args.model == "wideresnet":
         from models.WideResNet_nq import Hendrycks2020AugMixWRNNetCifar100
         model = Hendrycks2020AugMixWRNNetCifar100()
         ckpt = './checkpoint/cifar100.pt'
+
+elif args.model == "resnet50":
+    if args.dataset == 'imagenet':
+        from models.ResNet_nq import Hendrycks2020AugMixResNet
+        model = Hendrycks2020AugMixResNet()
+        ckpt = './checkpoint/ImgNet.pt'
+    else:
+        raise NotImplementedError()
+
 else:
         raise NotImplementedError()
 
 model_ema=None
 
-ckpt = torch.load(ckpt) #NOTE
+if args.model == 'resnet50':
+    ckpt = torch.load(ckpt, weights_only=False)['state_dict']
+    ckpt_ = {}
+    for k,v in ckpt.items():
+        if 'module' in k:
+            new_k = k.split('.')[1:]
+            new_k = '.'.join(new_k)
+            ckpt_[new_k] = v
+            print(new_k)
+        else:
+            ckpt_[k] = v
+            print(k)
+    ckpt = ckpt_
+else:
+    ckpt = torch.load(ckpt) #NOTE
+
 model.load_state_dict(ckpt, False) #NOTE
 criterion = nn.CrossEntropyLoss()
 acc_base, _ = test(test_loader, model.cuda(), criterion, 0, False)

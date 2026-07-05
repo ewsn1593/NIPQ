@@ -49,7 +49,7 @@ class SubsetSequantialSampler(Sampler):
 
 def get_loader(root, test_batch, train_batch, 
     valid_size=0, valid_batch=0, valid_shuffle=False, workers=4, seed=12345):
-    
+    print('***************For IITP - No Normalize***************')
     # separate training set for validation if necessary
     indices = list(range(50000))    
     np.random.seed(seed)

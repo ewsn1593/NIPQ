@@ -42,6 +42,7 @@ docker run -v {local_code_loc}:{container_code_loc} -v {local_dataset_loc}:{cont
 ```
 ./run_wrn_cifar10_fixed_bit.sh
 ./run_wrn_cifar100_fixed_bit.sh
+./run_res_ImgNet_fixed_bit.sh
 ```
 
 
